@@ -143,9 +143,9 @@ func pinnedSlug(p *config.Provider, slug string) string {
 
 // SessionSettings is the one-session Claude Code settings document.
 // modelPicker.replaceBuiltInOptions hides Opus/Sonnet/Haiku/Fable so /model
-// lists this provider's models. availableModels keeps a leftover family
-// alias from leaving the provider. Aliases in env remain pinned to the
-// model this session started on.
+// lists this provider's models. Claude Code always keeps a Default row;
+// enforceAvailableModels makes it resolve inside this provider's list.
+// Aliases in env remain pinned to the model this session started on.
 func SessionSettings(p *config.Provider, env map[string]string) map[string]any {
 	doc := map[string]any{"env": env}
 	if model := env["ANTHROPIC_MODEL"]; model != "" {
@@ -160,6 +160,7 @@ func SessionSettings(p *config.Provider, env map[string]string) map[string]any {
 		ids = append(ids, row["model"])
 	}
 	doc["availableModels"] = ids
+	doc["enforceAvailableModels"] = true
 	doc["modelPicker"] = map[string]any{
 		"replaceBuiltInOptions": true,
 		"options":               options,

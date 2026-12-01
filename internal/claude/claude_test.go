@@ -140,6 +140,9 @@ func TestSessionSettingsListsSameProviderModels(t *testing.T) {
 	if doc["model"] != "grok-4.7" {
 		t.Fatalf("model = %#v", doc["model"])
 	}
+	if doc["enforceAvailableModels"] != true {
+		t.Fatalf("enforceAvailableModels = %#v", doc["enforceAvailableModels"])
+	}
 	ids, _ := doc["availableModels"].([]string)
 	if strings.Join(ids, ",") != "grok-4.7,grok-4.7-build-fast,grok-4.6" {
 		t.Fatalf("availableModels = %v", ids)
