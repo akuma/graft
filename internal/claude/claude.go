@@ -66,13 +66,13 @@ func Env(p *config.Provider, slug, baseURL, token string) map[string]string {
 		"CLAUDE_CODE_SUBAGENT_MODEL":     pinned,
 		"ANTHROPIC_CUSTOM_MODEL_OPTION":  pinned,
 	}
-	// A non-empty client token makes Claude Code treat the session as API-key
-	// auth and disable claude.ai connectors. The Grok gateway ignores that
-	// credential and reads the Grok login itself, so the token stays empty and
-	// a shell token cannot turn the warning back on. Direct providers still
-	// authenticate with their own key.
+	// A non-empty token makes Claude Code use API-key auth. With an empty
+	// token, the user's claude.ai login makes the model picker render Default
+	// as the official Opus instead of a graft-listed model. The thin gateway
+	// ignores this credential and reads the provider login itself, but this
+	// also disables claude.ai connectors for the session.
 	if p.IsThin() {
-		env["ANTHROPIC_AUTH_TOKEN"] = ""
+		env["ANTHROPIC_AUTH_TOKEN"] = "graft"
 	} else {
 		env["ANTHROPIC_AUTH_TOKEN"] = token
 	}
@@ -143,9 +143,8 @@ func pinnedSlug(p *config.Provider, slug string) string {
 
 // SessionSettings is the one-session Claude Code settings document.
 // modelPicker.replaceBuiltInOptions hides Opus/Sonnet/Haiku/Fable so /model
-// lists this provider's models. Claude Code always keeps a Default row;
-// enforceAvailableModels makes it resolve inside this provider's list.
-// Aliases in env remain pinned to the model this session started on.
+// lists this provider's models. Claude Code always keeps a Default row, which
+// resolves to the provider's first model. The launch model is passed separately.
 func SessionSettings(p *config.Provider, env map[string]string) map[string]any {
 	doc := map[string]any{"env": env}
 	if model := env["ANTHROPIC_MODEL"]; model != "" {
@@ -159,6 +158,7 @@ func SessionSettings(p *config.Provider, env map[string]string) map[string]any {
 	for _, row := range options {
 		ids = append(ids, row["model"])
 	}
+	doc["model"] = ids[0]
 	doc["availableModels"] = ids
 	doc["enforceAvailableModels"] = true
 	doc["modelPicker"] = map[string]any{
@@ -232,17 +232,17 @@ func Launch(cfg *config.Config, p *config.Provider, model string, args []string)
 	if err != nil {
 		return err
 	}
-	env := Env(p, model, base, token)
-	settings, err := WriteSettings(filepath.Join(config.Home(), "claude"), p.Name, SessionSettings(p, env))
+	settingsEnv, processEnv := launchEnv(p, model, base, token, os.Environ())
+	settings, err := WriteSettings(filepath.Join(config.Home(), "claude"), p.Name, SessionSettings(p, settingsEnv))
 	if err != nil {
 		return err
 	}
-	argv := append([]string{"--settings", settings}, args...)
+	argv := launchArgs(settings, pinnedSlug(p, model), args)
 	cmd := exec.Command(bin, argv...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = mergeEnv(os.Environ(), env)
+	cmd.Env = processEnv
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGINT, syscall.SIGTERM)
 	if err := cmd.Run(); err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -253,10 +253,37 @@ func Launch(cfg *config.Config, p *config.Provider, model string, args []string)
 	return nil
 }
 
+func launchEnv(p *config.Provider, slug, baseURL, token string, inherited []string) (map[string]string, []string) {
+	defaultSlug := slug
+	if slugs := p.Slugs(); len(slugs) > 0 {
+		defaultSlug = slugs[0]
+	}
+	settingsEnv := Env(p, defaultSlug, baseURL, token)
+	delete(settingsEnv, "ANTHROPIC_MODEL")
+	processEnv := Env(p, slug, baseURL, token)
+	delete(processEnv, "ANTHROPIC_MODEL")
+	return settingsEnv, mergeEnv(withoutEnv(inherited, "ANTHROPIC_MODEL"), processEnv)
+}
+
+func launchArgs(settings, model string, args []string) []string {
+	return append([]string{"--settings", settings, "--model", model}, args...)
+}
+
+func withoutEnv(base []string, key string) []string {
+	out := make([]string, 0, len(base))
+	for _, kv := range base {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != key {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 func credential(p *config.Provider) (string, error) {
 	if p.IsThin() {
-		// The gateway reads the Grok CLI login itself. Claude keeps its own
-		// claude.ai login; a placeholder token would disable connectors.
+		// The gateway reads the provider login itself; the client token is only
+		// an authentication-mode marker.
 		if notes := creds.Check(p); len(notes) > 0 {
 			return "", fmt.Errorf("%s", notes[0])
 		}

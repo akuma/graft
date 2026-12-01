@@ -57,7 +57,7 @@ func TestEnvPinsEveryAlias(t *testing.T) {
 	if genv["ANTHROPIC_MODEL"] != "grok-4.7" {
 		t.Fatalf("grok model = %s", genv["ANTHROPIC_MODEL"])
 	}
-	if genv["ANTHROPIC_AUTH_TOKEN"] != "" || genv["ANTHROPIC_API_KEY"] != "" {
+	if genv["ANTHROPIC_AUTH_TOKEN"] != "graft" || genv["ANTHROPIC_API_KEY"] != "" {
 		t.Fatalf("grok client credential = %#v", genv)
 	}
 	if genv["CLAUDE_CODE_EFFORT_LEVEL"] != "high" || genv["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] != "500000" || genv["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] != "375000" {
@@ -76,6 +76,48 @@ func TestEnvPinsEveryAlias(t *testing.T) {
 	gbase, err := BaseURL(grok)
 	if err != nil || gbase != "http://127.0.0.1:8887" {
 		t.Fatalf("grok base %q %v", gbase, err)
+	}
+}
+
+func TestDefaultUsesFirstProviderModelWhenLaunchingAnotherModel(t *testing.T) {
+	cfg, err := config.Parse("default", []byte(config.DefaultConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grok := cfg.Providers["grok"]
+	settingsEnv, processEnv := launchEnv(grok, "grok-4.7-build-fast", "http://127.0.0.1:8887", "graft", []string{"ANTHROPIC_MODEL=opus", "HOME=/tmp"})
+	doc := SessionSettings(grok, settingsEnv)
+	if doc["model"] != "grok-4.7" {
+		t.Fatalf("default model = %#v", doc["model"])
+	}
+	for _, key := range []string{
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_DEFAULT_FABLE_MODEL",
+		"CLAUDE_CODE_SUBAGENT_MODEL",
+		"ANTHROPIC_CUSTOM_MODEL_OPTION",
+	} {
+		if settingsEnv[key] != "grok-4.7" {
+			t.Fatalf("%s = %q", key, settingsEnv[key])
+		}
+	}
+	if _, ok := settingsEnv["ANTHROPIC_MODEL"]; ok {
+		t.Fatal("settings env must not override the launch model")
+	}
+	for _, kv := range processEnv {
+		if strings.HasPrefix(kv, "ANTHROPIC_MODEL=") {
+			t.Fatalf("launch env leaked %s", kv)
+		}
+	}
+	if got := launchArgs("/tmp/settings.json", "grok-4.7-build-fast", []string{"--verbose"}); strings.Join(got, " ") != "--settings /tmp/settings.json --model grok-4.7-build-fast --verbose" {
+		t.Fatalf("launch args = %v", got)
+	}
+
+	deepseek := cfg.Providers["deepseek"]
+	deepseekEnv, _ := launchEnv(deepseek, "deepseek-v4-pro", "https://api.deepseek.com/anthropic", "sk", nil)
+	if got := SessionSettings(deepseek, deepseekEnv)["model"]; got != "deepseek-flash[1m]" {
+		t.Fatalf("deepseek default model = %#v", got)
 	}
 }
 
