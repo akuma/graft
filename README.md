@@ -4,7 +4,7 @@ Run [Codex](https://github.com/openai/codex) or [Claude Code](https://code.claud
 
 | Model | Upstream | How |
 | --- | --- | --- |
-| `grok-4.7`, `grok-4.7-build-fast`, `grok-4.6` | Grok Build subscription | Local proxy. Uses the Grok CLI login, not xAI API billing. |
+| `grok-4.7`, `grok-4.7-build-fast`, `grok-4.6` | Grok Build subscription | Local proxy. Uses the Grok Build CLI login, not xAI API billing. |
 | `deepseek-flash`, `deepseek-v4-pro` | DeepSeek API | Direct. No extra process. |
 | `deepseek-v4.1-flash`, `deepseek-v4.1-flash-economy` | Volcengine Coding Plan | Direct. Uses the Coding Plan endpoint and `ARK_API_KEY`. |
 
@@ -14,8 +14,9 @@ Each model’s `input` and `reasoning` are read from `config.toml`. Codex allows
 
 ## Requirements
 
-- Codex CLI
-- Grok: [Grok CLI](https://x.ai) signed in (`grok login`). `graft claude` and `graft codex` refresh an expired Grok CLI token from `~/.grok/auth.json` when a `refresh_token` is present. They run `grok login` only when that is missing or the refresh fails, and stdin is a TTY. They ignore a Cursor login stored in the same file. Unified Grok CLI sign-in goes through Cursor and does not mint the xAI token `cli-chat-proxy` needs.
+- Codex CLI, for `graft codex`
+- Claude Code, for `graft claude`
+- Grok: [Grok Build CLI](https://x.ai) signed in (`grok login`). `graft claude` and `graft codex` refresh an expired Grok Build CLI token from `~/.grok/auth.json` when a `refresh_token` is present. They run `grok login` only when that is missing or the refresh fails, and stdin is a TTY. They ignore a Cursor login stored in the same file. Unified Grok Build CLI sign-in goes through Cursor and does not mint the xAI token `cli-chat-proxy` needs.
 - DeepSeek: an API key
 - Volcengine Coding: a Coding Plan subscription and `ARK_API_KEY`
 
@@ -66,7 +67,7 @@ graft sync                              # rewrite profiles after editing config
 graft proxy start|stop|health
 ```
 
-A Grok Codex session starts the proxy on `127.0.0.1:8787` and stops it when Codex exits. DeepSeek does not start one. `graft proxy start` keeps a proxy running until `graft proxy stop`. The proxy re-reads `~/.grok/auth.json` on each request, uses only the Grok CLI entry (not a Cursor session in the same file), and writes that file only when it refreshes an expired xAI token.
+A Grok Codex session starts the proxy on `127.0.0.1:8787` and stops it when Codex exits. DeepSeek does not start one. `graft proxy start` keeps a proxy running until `graft proxy stop`. The proxy re-reads `~/.grok/auth.json` on each request, uses only the Grok Build CLI entry (not a Cursor session in the same file), and writes that file only when it refreshes an expired xAI token.
 
 ## Claude Code
 
@@ -76,7 +77,7 @@ DeepSeek uses the official Messages endpoint, `https://api.deepseek.com/anthropi
 
 Volcengine Coding uses its native Messages endpoint, `https://ark.cn-beijing.volces.com/api/coding`, with the same `ARK_API_KEY`. The two DeepSeek models use a 1M window and the `low`, `high`, and `max` effort levels.
 
-Grok's subscription endpoint speaks Responses, not Messages. `graft claude -m grok/grok-4.7` starts a Messages gateway on `127.0.0.1:8887` that translates the request, applies the same rewrites as the Codex proxy, and carries reasoning `encrypted_content` back inside the thinking signature. The gateway reads the Grok CLI login itself. Claude's own login is left in place: the session sets `ANTHROPIC_AUTH_TOKEN` empty, so claude.ai connectors are not disabled. Effort is `high`, and the window is `500000`. Claude Code would otherwise label that unrecognized id as a 1M model, so the session sets `CLAUDE_CODE_DISABLE_1M_CONTEXT`. The gateway stops when Claude Code exits. A gateway that was already running is left alone, and it does not share a port or pid with the Codex proxy.
+Grok's subscription endpoint speaks Responses, not Messages. `graft claude -m grok/grok-4.7` starts a Messages gateway on `127.0.0.1:8887` that translates the request, applies the same rewrites as the Codex proxy, and carries reasoning `encrypted_content` back inside the thinking signature. The gateway reads the Grok Build CLI login itself. Claude's own login and settings are not modified, but the session sets a non-empty `ANTHROPIC_AUTH_TOKEN` so Claude Code uses graft's model list instead of the claude.ai login; that also disables claude.ai connectors for the session. Effort is `high`, and the window is `500000`. Claude Code would otherwise label that unrecognized id as a 1M model, so the session sets `CLAUDE_CODE_DISABLE_1M_CONTEXT`. The gateway stops when Claude Code exits. A gateway that was already running is left alone, and it does not share a port or pid with the Codex proxy.
 
 `/model` can switch among that provider's models in the same session. Switching provider is a new `graft claude -m ...`.
 
@@ -120,7 +121,7 @@ Confirm the upstream actually implements `/responses` before adding it. A Chat C
 - With Grok, MCP and multi-agent tools are dropped. Shell and file tools still work.
 - Reasoning is not carried across turns on Grok, so prompt-cache hits are lower.
 - `/model` cannot switch providers. `grok/grok-4.7` and `deepseek/deepseek-flash` use different endpoints and credentials; start a new `graft claude -m provider/model` session. Same-provider switches stay in the session.
-- Grok Build access is sold for the Grok CLI. Pointing Codex at it may fall outside that product's terms. DeepSeek is normal API billing.
+- Grok Build access is sold for use with the Grok Build CLI. Pointing Codex at it may fall outside that product's terms. DeepSeek is normal API billing.
 - For Volcengine, use the Coding Plan base URL shown above. The standard `/api/v3` endpoint does not consume Coding Plan quota and can incur separate API charges.
 
 ## Tests
