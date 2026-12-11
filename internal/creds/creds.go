@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/akuma/graft/internal/config"
 	toml "github.com/pelletier/go-toml/v2"
+	"golang.org/x/term"
 )
 
 // Error is a credential problem safe to print.
@@ -120,7 +122,8 @@ type Session struct {
 	Expired   bool
 }
 
-// GrokSession reads the freshest non-expired token from ~/.grok/auth.json.
+// GrokSession reads the Grok CLI token from ~/.grok/auth.json.
+// A Cursor session in the same file is ignored.
 func GrokSession() (Session, error) {
 	store, err := readJSON(filepath.Join(os.Getenv("HOME"), ".grok", "auth.json"), "run: grok login")
 	if err != nil {
@@ -129,9 +132,9 @@ func GrokSession() (Session, error) {
 	var best map[string]any
 	var bestExp time.Time
 	var bestLive bool
-	for _, raw := range store {
+	for id, raw := range store {
 		entry, ok := raw.(map[string]any)
-		if !ok || str(entry["key"]) == "" {
+		if !ok || str(entry["key"]) == "" || !grokCLIEntry(id, entry) {
 			continue
 		}
 		exp := parseExpiry(entry["expires_at"])
@@ -149,6 +152,81 @@ func GrokSession() (Session, error) {
 		ExpiresAt: bestExp,
 		Expired:   !bestExp.IsZero() && !bestExp.After(time.Now()),
 	}, nil
+}
+
+var stdinTTY = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
+var grokLogin = func() error {
+	bin, err := exec.LookPath("grok")
+	if err != nil {
+		return &Error{Msg: "grok not found on PATH; install Grok CLI and run: grok login"}
+	}
+	cmd := exec.Command(bin, "login")
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return &Error{Msg: "grok login failed: " + err.Error()}
+	}
+	return nil
+}
+
+// EnsureGrokSession is GrokSession, then `grok login` on a TTY when the
+// borrowed Grok CLI token is missing or expired.
+func EnsureGrokSession() (Session, error) {
+	session, err := GrokSession()
+	if err == nil && !session.Expired {
+		return session, nil
+	}
+	if !stdinTTY() {
+		if err != nil {
+			return Session{}, err
+		}
+		return Session{}, expiredError(session)
+	}
+	fmt.Fprintln(os.Stderr, "graft: grok subscription login required; running `grok login`")
+	if err := grokLogin(); err != nil {
+		return Session{}, err
+	}
+	session, err = GrokSession()
+	if err != nil {
+		return Session{}, err
+	}
+	if session.Expired {
+		return Session{}, expiredError(session)
+	}
+	return session, nil
+}
+
+// Ensure refreshes a borrowed Grok CLI login before a session starts.
+func Ensure(p *config.Provider) error {
+	if p.Auth != "borrow" || p.AuthSource != "grok-cli" {
+		return nil
+	}
+	_, err := EnsureGrokSession()
+	return err
+}
+
+func expiredError(session Session) error {
+	email := session.Email
+	if email == "" {
+		email = "unknown"
+	}
+	return &Error{Msg: fmt.Sprintf("grok subscription token expired; run `grok login` (account: %s)", email)}
+}
+
+func grokCLIEntry(id string, entry map[string]any) bool {
+	if strings.HasPrefix(id, "cursor::") {
+		return false
+	}
+	issuer := strings.ToLower(str(entry["oidc_issuer"]))
+	if strings.Contains(issuer, "cursor.com") {
+		return false
+	}
+	if issuer == "" {
+		return true
+	}
+	return strings.Contains(issuer, "auth.x.ai")
 }
 
 // GrokClientVersion follows the installed Grok CLI so the proxy does not 426.
@@ -215,11 +293,7 @@ func Check(p *config.Provider) []string {
 			return []string{err.Error()}
 		}
 		if session.Expired {
-			email := session.Email
-			if email == "" {
-				email = "unknown"
-			}
-			return []string{fmt.Sprintf("grok subscription token expired; run `grok login` (account: %s)", email)}
+			return []string{expiredError(session).Error()}
 		}
 		return nil
 	case "api-key":

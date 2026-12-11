@@ -211,6 +211,9 @@ func Launch(cfg *config.Config, p *config.Provider, model string, args []string)
 	if err != nil {
 		return fmt.Errorf("claude not found on PATH")
 	}
+	if err := creds.Ensure(p); err != nil {
+		return err
+	}
 	var started bool
 	if p.IsThin() {
 		started, err = gateway.Ensure(cfg, p)

@@ -15,7 +15,7 @@ Each model’s `input` and `reasoning` are read from `config.toml`. Codex allows
 ## Requirements
 
 - Codex CLI
-- Grok: [Grok CLI](https://x.ai) signed in (`grok login`)
+- Grok: [Grok CLI](https://x.ai) signed in (`grok login`). `graft claude` and `graft codex` run `grok login` themselves when the Grok CLI token is missing or expired and stdin is a TTY. They ignore a Cursor login stored in the same `~/.grok/auth.json`.
 - DeepSeek: an API key
 - Volcengine Coding: a Coding Plan subscription and `ARK_API_KEY`
 
@@ -66,7 +66,7 @@ graft sync                              # rewrite profiles after editing config
 graft proxy start|stop|health
 ```
 
-A Grok Codex session starts the proxy on `127.0.0.1:8787` and stops it when Codex exits. DeepSeek does not start one. `graft proxy start` keeps a proxy running until `graft proxy stop`. The proxy re-reads `~/.grok/auth.json` on each request and never writes that file.
+A Grok Codex session starts the proxy on `127.0.0.1:8787` and stops it when Codex exits. DeepSeek does not start one. `graft proxy start` keeps a proxy running until `graft proxy stop`. The proxy re-reads `~/.grok/auth.json` on each request, uses only the Grok CLI entry (not a Cursor session in the same file), and never writes that file.
 
 ## Claude Code
 
