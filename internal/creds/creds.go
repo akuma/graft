@@ -8,10 +8,14 @@ package creds
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akuma/graft/internal/config"
@@ -122,13 +126,20 @@ type Session struct {
 	Expired   bool
 }
 
+var grokSessionMu sync.Mutex
+
 // GrokSession reads the Grok CLI token from ~/.grok/auth.json.
-// A Cursor session in the same file is ignored.
+// A Cursor session in the same file is ignored. An expired xAI token is
+// refreshed with its refresh_token when one is present.
 func GrokSession() (Session, error) {
-	store, err := readJSON(filepath.Join(os.Getenv("HOME"), ".grok", "auth.json"), "run: grok login")
+	grokSessionMu.Lock()
+	defer grokSessionMu.Unlock()
+	path := filepath.Join(os.Getenv("HOME"), ".grok", "auth.json")
+	store, err := readJSON(path, "run: grok login")
 	if err != nil {
 		return Session{}, err
 	}
+	var bestID string
 	var best map[string]any
 	var bestExp time.Time
 	var bestLive bool
@@ -140,18 +151,30 @@ func GrokSession() (Session, error) {
 		exp := parseExpiry(entry["expires_at"])
 		live := !exp.IsZero() && exp.After(time.Now())
 		if best == nil || (live && !bestLive) || (live == bestLive && exp.After(bestExp)) {
-			best, bestExp, bestLive = entry, exp, live
+			bestID, best, bestExp, bestLive = id, entry, exp, live
 		}
 	}
 	if best == nil {
 		return Session{}, &Error{Msg: "no subscription token in ~/.grok/auth.json; run: grok login"}
 	}
+	expired := !bestExp.IsZero() && !bestExp.After(time.Now())
+	if expired {
+		if refreshed := tryRefresh(path, bestID, best); refreshed != nil {
+			best = refreshed
+			bestExp = parseExpiry(best["expires_at"])
+			expired = !bestExp.IsZero() && !bestExp.After(time.Now())
+		}
+	}
 	return Session{
 		Key:       str(best["key"]),
 		Email:     str(best["email"]),
 		ExpiresAt: bestExp,
-		Expired:   !bestExp.IsZero() && !bestExp.After(time.Now()),
+		Expired:   expired,
 	}, nil
+}
+
+var refreshAccess = func(clientID, refreshToken string) (accessToken, newRefresh string, expiresIn time.Duration, err error) {
+	return oidcRefresh("https://auth.x.ai/oauth2/token", clientID, refreshToken)
 }
 
 var stdinTTY = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
@@ -213,6 +236,101 @@ func expiredError(session Session) error {
 		email = "unknown"
 	}
 	return &Error{Msg: fmt.Sprintf("grok subscription token expired; run `grok login` (account: %s)", email)}
+}
+
+func tryRefresh(path, id string, entry map[string]any) map[string]any {
+	rt := str(entry["refresh_token"])
+	if rt == "" {
+		return nil
+	}
+	clientID := str(entry["oidc_client_id"])
+	if clientID == "" {
+		if _, rest, ok := strings.Cut(id, "::"); ok {
+			clientID = rest
+		}
+	}
+	if clientID == "" {
+		return nil
+	}
+	access, newRT, expiresIn, err := refreshAccess(clientID, rt)
+	if err != nil || access == "" {
+		return nil
+	}
+	if expiresIn <= 0 {
+		expiresIn = 6 * time.Hour
+	}
+	entry["key"] = access
+	if newRT != "" {
+		entry["refresh_token"] = newRT
+	}
+	entry["expires_at"] = time.Now().Add(expiresIn).UTC().Format(time.RFC3339Nano)
+	_ = persistEntry(path, id, entry)
+	return entry
+}
+
+func persistEntry(path, id string, entry map[string]any) error {
+	store, err := readJSON(path, "")
+	if err != nil {
+		return err
+	}
+	store[id] = entry
+	payload, err := json.MarshalIndent(store, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "auth.json.*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if _, err := tmp.Write(payload); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+func oidcRefresh(tokenURL, clientID, refreshToken string) (string, string, time.Duration, error) {
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refreshToken},
+		"client_id":     {clientID},
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.PostForm(tokenURL, form)
+	if err != nil {
+		return "", "", 0, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", "", 0, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", 0, &Error{Msg: fmt.Sprintf("token refresh HTTP %d", resp.StatusCode)}
+	}
+	var out struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", "", 0, err
+	}
+	if out.AccessToken == "" {
+		return "", "", 0, &Error{Msg: "token refresh returned no access_token"}
+	}
+	return out.AccessToken, out.RefreshToken, time.Duration(out.ExpiresIn) * time.Second, nil
 }
 
 func grokCLIEntry(id string, entry map[string]any) bool {
